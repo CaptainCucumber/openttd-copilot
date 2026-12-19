@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import copy
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -735,6 +737,117 @@ class NativeBusTests(unittest.TestCase):
                     "source_station": 10, "destination_station": 20,
                     "epoch": 3, "cursor": 0,
                 })
+
+
+class NativeBusRunningTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.session = Session(Path(self.tmp.name))
+        self.identity = identity()
+        self.bus = {"vehicle_id": 7, "owner": 0, "engine_id": 12, "tile": 9,
+                    "cargo_type": 0, "cargo_capacity": 20, "stopped": False,
+                    "crashed": False, "orders": [{}, {}]}
+        self.bridge = Mock()
+        self.bridge.quote.return_value = {"operation_state": 0, "retained_count": 0, "capacity": 64}
+        self.changed = Mock()
+        self.patches = [
+            patch.object(native_bus, "BusBridge", return_value=self.bridge),
+            patch.object(native_bus, "inspect", side_effect=self.observe),
+            patch.object(native_bus, "_identity", side_effect=lambda session: copy.deepcopy(self.identity)),
+            patch("native_railway._identity", side_effect=lambda session: copy.deepcopy(self.identity)),
+        ]
+        for item in self.patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def observe(self, session):
+        return {"world_id": "world-1", "identity": copy.deepcopy(self.identity),
+                "buses": [copy.deepcopy(self.bus)]}
+
+    def execute(self, running):
+        return native_bus.set_running(self.session, 7, running, "world-1",
+                                      ("world-1", 0, None),
+                                      {"vehicle": native_bus._vehicle_snapshot(self.bus),
+                                       "orders": native_bus._order_fingerprint(self.bus["orders"])},
+                                      self.changed)
+
+    def mutate(self, **wire):
+        self.assertTrue(list((self.session.artifacts / "journals").rglob("*.json")))
+        head = {"hi": wire["operation_hi"], "lo": wire["operation_lo"]}
+        self.identity = identity(sequence=1, head=head)
+        self.bus["stopped"] = not bool(wire["policy"])
+        return {"state_name": "completed", "state": 2, "operation": head, "actual_cost": 0}
+
+    def test_stop_and_start_are_journaled_and_independently_read(self):
+        for initially_stopped in (False, True):
+            with self.subTest(initially_stopped=initially_stopped):
+                self.identity = identity()
+                self.bus["stopped"] = initially_stopped
+                self.bridge.mutate.side_effect = self.mutate
+                result = self.execute(initially_stopped)
+                self.assertTrue(result["changed"])
+                self.assertEqual(result["running"], initially_stopped)
+                self.assertEqual(self.bus["stopped"], not initially_stopped)
+                self.assertEqual(json.loads(Path(result["job_file"]).read_text())["state"], "completed")
+
+    def test_noop_does_not_dispatch_or_consume_history(self):
+        result = self.execute(True)
+        self.assertFalse(result["changed"])
+        self.changed.assert_not_called()
+        self.bridge.mutate.assert_not_called()
+        self.bridge.quote.assert_not_called()
+
+    def test_rejects_stale_world_full_history_and_unsupported_bus(self):
+        cases = (
+            ("stale", {"sequence": 1, "head": {"hi": 2, "lo": 3}}),
+            ("owner", {"owner": 1}),
+            ("crashed", {"crashed": True}),
+            ("cargo", {"cargo_type": 1}),
+            ("full", {"full": True}),
+        )
+        for name, changes in cases:
+            with self.subTest(name=name):
+                self.identity = identity()
+                self.bus.update(owner=0, crashed=False, cargo_type=0)
+                self.bridge.quote.return_value["retained_count"] = 0
+                if name == "stale":
+                    self.identity = identity(**changes)
+                elif name == "full":
+                    self.bridge.quote.return_value["retained_count"] = 64
+                else:
+                    self.bus.update(changes)
+                with self.assertRaises(RuntimeError):
+                    self.execute(False)
+                self.bridge.mutate.assert_not_called()
+                self.changed.assert_not_called()
+
+    def test_failed_independent_readback_is_not_success(self):
+        def mutate_without_state_change(**wire):
+            result = self.mutate(**wire)
+            self.bus["stopped"] = False
+            return result
+        self.bridge.mutate.side_effect = mutate_without_state_change
+        with self.assertRaisesRegex(RuntimeError, "independently verified"):
+            self.execute(False)
+        self.changed.assert_called_once()
+
+    def test_changed_bus_before_dispatch_is_refused(self):
+        snapshots = [self.observe(self.session), self.observe(self.session)]
+        snapshots[1]["buses"][0]["stopped"] = True
+        native_bus.inspect.side_effect = snapshots
+        with self.assertRaisesRegex(RuntimeError, "changed before bus control"):
+            self.execute(False)
+        self.changed.assert_not_called()
+        self.bridge.mutate.assert_not_called()
+
+    def test_lost_reply_leaves_pending_journal(self):
+        self.bridge.mutate.side_effect = TimeoutError("lost reply")
+        with self.assertRaises(TimeoutError):
+            self.execute(False)
+        self.changed.assert_called_once()
+        journal = next((self.session.artifacts / "journals").rglob("*.json"))
+        self.assertEqual(json.loads(journal.read_text())["operation"]["state"], "pending")
 
 
 if __name__ == "__main__":

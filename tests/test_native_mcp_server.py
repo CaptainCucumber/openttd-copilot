@@ -95,7 +95,8 @@ class NativeMcpServerTests(unittest.TestCase):
                                  "get_native_status", "close_native_map",
                                  "inspect_native_game", "plan_native_railway",
                                  "plan_native_bus", "build_native_bus",
-                                 "plan_native_bus_stops", "add_native_bus_stops"})
+                                 "plan_native_bus_stops", "add_native_bus_stops",
+                                 "set_native_bus_running"})
 
     def test_open_validates_existing_save_and_copies_it_to_session(self):
         with tempfile.TemporaryDirectory() as directory:

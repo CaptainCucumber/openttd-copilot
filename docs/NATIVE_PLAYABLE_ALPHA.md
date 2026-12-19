@@ -36,13 +36,15 @@ Compare passenger bus options between nearby towns.
 Use a 50000 cap and keep 10000 reserve. Don't build yet.
 Build the option we just discussed.
 What is my bus carrying, and what are its orders?
+Stop that bus.
+Start that same bus.
 Quote one bus line from town A via town B to town C, in that order.
 Add a stop in town D between the first and second stops of that bus.
 What optimization ideas would you suggest, and what can't you measure yet?
 ```
 
 Only live inspection, read-only planning and cached status are automatically
-allowed. Construction requires your explicit request and the host's tool
+allowed. Construction and bus start/stop require your explicit request and the host's tool
 permission; opening/closing also retain host permission prompts. Do not enable
 blanket approval just to get advice. The game-only custom agent has no coding
 or shell tools. It is not an autonomous company manager.
@@ -54,6 +56,15 @@ available engine purchase/running-cost catalog. Pages are not an atomic
 snapshot. Events are bounded and reset on loading a world; missing events do
 not establish inactivity. Cached completed service is not continuous monitoring.
 Live inspection/planning is unavailable while a construction worker is active.
+
+Bus start/stop requires a fresh inspection and an unambiguous owned passenger
+bus. Starting supports non-crashed buses with 2-8 orders. Already-desired
+states are read-only; state changes use the shared retained-operation history
+and independently read back the result. A running bus is not proof of
+passenger delivery. Failed or uncertain changes block further mutations in
+the current server process, including after closing and reopening a map.
+Recovery across server restarts and the mutation/save crash gap remain open;
+do not retry an uncertain change after restarting.
 
 **The current bridge does not expose train profit, actual speed, production
 rates, station waiting cargo, reliability or detailed company income.** OpenTTD

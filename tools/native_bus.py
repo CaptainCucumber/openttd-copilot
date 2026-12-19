@@ -7,6 +7,7 @@ import itertools
 import json
 from pathlib import Path
 import time
+import uuid
 
 from native_bus_transport import BusBridge
 from admin_transport import AdminProtocolError, AdminTransportError
@@ -62,6 +63,71 @@ def inspect(session):
     return {**result, "world_id": world, "atomic": False,
             "position": {"sequence": after["sequence"], "head": after["head"]}, "identity": after,
             "observation_frame_span": [before["frame"], after["frame"]]}
+
+
+def set_running(session, vehicle_id, running, world_id, expected_position, expected_bus, before_mutation):
+    """Set one observed bus's desired state, retaining uncertain work."""
+    def selected(observation):
+        require(observation["world_id"] == world_id, "world changed since bus inspection")
+        vehicle = next((v for v in observation["buses"] if v["vehicle_id"] == vehicle_id), None)
+        require(vehicle is not None and vehicle.get("owner") == 0, "select an observed owned bus")
+        require(vehicle.get("cargo_type") == 0 and vehicle.get("cargo_capacity", 0) > 0,
+                "vehicle is not a standard passenger bus")
+        require(type(vehicle.get("stopped")) is bool and type(vehicle.get("crashed")) is bool,
+                "bus state is unavailable")
+        require(not vehicle["crashed"], "crashed bus is not supported")
+        if running:
+            require(2 <= len(vehicle["orders"]) <= MAX_STOPS, "starting requires 2..8 bus orders")
+        return vehicle
+
+    observation = inspect(session)
+    require(normalize_position(observation["identity"]) == expected_position,
+            "world/operation position changed since bus inspection")
+    vehicle = selected(observation)
+    require(_vehicle_snapshot(vehicle) == expected_bus["vehicle"]
+            and _order_fingerprint(vehicle["orders"]) == expected_bus["orders"],
+            "bus state or orders changed since inspection")
+    if vehicle["stopped"] == (not running):
+        return {"vehicle_id": vehicle_id, "running": running, "changed": False, "world_id": world_id}
+
+    bridge = BusBridge(session.admin)
+    quote = bridge.quote(world_id, ROAD, tile=vehicle["tile"], road_bits=1)
+    require(quote["operation_state"] not in (1, 4), "pending/uncertain operation blocks bus control")
+    require(quote["retained_count"] < quote["capacity"], "retained operation history is full")
+    identity = _identity(session)
+    require(normalize_position(identity) == normalize_position(observation["identity"]),
+            "world/operation position changed before bus control")
+    current = inspect(session)
+    live = selected(current)
+    require(normalize_position(current["identity"]) == normalize_position(identity),
+            "world/operation position changed before bus control")
+    require(_vehicle_snapshot(live) == expected_bus["vehicle"]
+            and _order_fingerprint(live["orders"]) == expected_bus["orders"],
+            "bus state or orders changed before bus control")
+
+    action_id = uuid.uuid4().hex
+    job_file = session.artifacts / "jobs" / f"{action_id}.json"
+    plan = {"world_id": world_id, "quoted_total": 0}
+    record = {"job_id": action_id, "state": "building", "plan": plan,
+              "initial": identity, "outcomes": [], "spent": 0}
+    _persist(job_file, record)
+    executor = JournaledExecutor(session, plan, action_id, record, job_file, identity,
+                                 bridge.operation, enforce_budget=False, record_progress=False)
+    before_mutation()
+    executor.mutate(bridge.mutate, {"kind": RUNNING, "tile": live["tile"],
+                                   "vehicle_id": vehicle_id, "target_id": 0xFFFFFFFF,
+                                   "policy": int(running)}, 0, "bus-running")
+    after = inspect(session)
+    result = selected(after)
+    require(result["stopped"] == (not running), "bus running state could not be independently verified")
+    require(normalize_position(after["identity"]) == normalize_position(executor.identity)
+            and _vehicle_snapshot(result) == {**expected_bus["vehicle"], "stopped": not running}
+            and _order_fingerprint(result["orders"]) == expected_bus["orders"],
+            "world, bus identity or orders changed during verification")
+    record["state"] = "completed"
+    _persist(job_file, record)
+    return {"vehicle_id": vehicle_id, "running": running, "changed": True,
+            "world_id": world_id, "job_file": str(job_file)}
 
 
 def neighbour(tile, direction, width, height):

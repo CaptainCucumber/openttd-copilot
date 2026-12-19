@@ -184,3 +184,54 @@ class NativeBusMcpTests(unittest.TestCase):
             result = self.job.open({})
             self.assertEqual(result["towns"][0]["name"], "Town")
             self.assertEqual(self.job.inspect({})["observations"]["buses"], [{"vehicle_id": 3}])
+
+    def test_running_tool_requires_observed_bus_and_explicit_valid_state(self):
+        args = {"job_id": self.job.job_id, "vehicle_id": 9, "running": False}
+        with self.assertRaisesRegex(server.ToolError, "Inspect"):
+            self.job.set_bus_running(args)
+        self.job.observed_buses = {9: {}}
+        self.job.observed_bus_position = ("world-1", 0, None)
+        for change in ({"job_id": "wrong"}, {"vehicle_id": True}, {"vehicle_id": -1},
+                       {"running": "yes"}, {"extra": 1}):
+            with self.subTest(change=change), self.assertRaises(server.ToolError):
+                self.job.set_bus_running({**args, **change})
+        with patch.object(server.native_bus, "set_running",
+                          return_value={"vehicle_id": 9, "running": False, "changed": True}) as action:
+            result = server.NativeMcpServer(self.job)._call_tool("set_native_bus_running", args)
+            self.assertFalse(result["running"])
+            action.assert_called_once()
+            self.assertEqual(self.job.observed_buses, {})
+        tools = {tool["name"]: tool for tool in server.NativeMcpServer._tools()}
+        self.assertNotIn("annotations", tools["set_native_bus_running"])
+        self.assertEqual(set(tools["set_native_bus_running"]["inputSchema"]["required"]),
+                         {"job_id", "vehicle_id", "running"})
+
+    def test_running_uncertainty_blocks_subsequent_mutations(self):
+        self.job.observed_buses = {9: {}}
+        self.job.observed_bus_position = ("world-1", 0, None)
+        args = {"job_id": self.job.job_id, "vehicle_id": 9, "running": False}
+
+        def uncertain(session, vehicle_id, running, world, position, bus, before_mutation):
+            before_mutation()
+            raise RuntimeError("reply lost")
+
+        with patch.object(server.native_bus, "set_running", side_effect=uncertain):
+            with self.assertRaisesRegex(server.ToolError, "uncertain"):
+                self.job.set_bus_running(args)
+        self.assertEqual(self.job.status, "failed")
+        with self.assertRaisesRegex(server.ToolError, "reconciliation"):
+            self.job.set_bus_running(args)
+        with self.assertRaises(server.ToolError):
+            self.job.build(self.args, bus=True)
+        self.job.close({})
+        self.job.open({})
+        with self.assertRaisesRegex(server.ToolError, "reconciliation"):
+            self.job.build({**self.args, "job_id": self.job.job_id}, bus=True)
+
+    def test_running_action_does_not_share_active_worker_socket(self):
+        self.job.observed_buses = {9: {}}
+        self.job.worker = Mock()
+        self.job.worker.is_alive.return_value = True
+        with self.assertRaisesRegex(server.ToolError, "active"):
+            self.job.set_bus_running({"job_id": self.job.job_id, "vehicle_id": 9, "running": False})
+        self.job.worker = None

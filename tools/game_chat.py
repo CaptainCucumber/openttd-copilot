@@ -34,6 +34,7 @@ def launch_command(copilot, *, seed=None, save=None, visible=True, map_style="no
         "tools": ["open_native_map", "inspect_native_game", "plan_native_railway",
                   "build_native_railway", "plan_native_bus", "build_native_bus",
                   "plan_native_bus_stops", "add_native_bus_stops",
+                  "set_native_bus_running",
                   "get_native_status", "close_native_map"],
         "timeout": 180000,
     }}}

@@ -229,19 +229,23 @@ def _persist(path, value):
 class JournaledExecutor:
     """Shared sequential send boundary for railway and bus construction."""
 
-    def __init__(self, session, plan, job_id, record, job_file, identity, poll):
+    def __init__(self, session, plan, job_id, record, job_file, identity, poll, *,
+                 enforce_budget=True, record_progress=True):
         self.session, self.plan, self.job_id = session, plan, job_id
         self.record, self.job_file, self.identity = record, job_file, identity
         self.remaining_cost, self.poll = plan["quoted_total"], poll
+        self.enforce_budget = enforce_budget
+        self.record_progress = record_progress
 
     def mutate(self, method, fields, bound, label):
         session, plan, record = self.session, self.plan, self.record
         current = _identity(session)
         require(normalize_position(current) == normalize_position(self.identity), "world/position changed; construction stopped")
-        require(current["companies"][0]["loan"] == record["initial"]["companies"][0]["loan"], "loan changed during job")
-        require(record["spent"] + self.remaining_cost <= plan["construction_cap"], "remaining construction exceeds cap")
-        require(current["companies"][0]["money"] >= self.remaining_cost + plan["operating_reserve"],
-                "cash no longer covers remaining construction and reserve; partial work retained")
+        if self.enforce_budget:
+            require(current["companies"][0]["loan"] == record["initial"]["companies"][0]["loan"], "loan changed during job")
+            require(record["spent"] + self.remaining_cost <= plan["construction_cap"], "remaining construction exceeds cap")
+            require(current["companies"][0]["money"] >= self.remaining_cost + plan["operating_reserve"],
+                    "cash no longer covers remaining construction and reserve; partial work retained")
         operation = uuid.uuid4().int
         hi, lo = operation >> 64, operation & ((1 << 64) - 1)
         request = {"world_id": plan["world_id"], "company_id": 0, **fields, "max_cost": bound,
@@ -272,8 +276,9 @@ class JournaledExecutor:
         record["spent"] += outcome["actual_cost"]
         self.remaining_cost -= bound
         _persist(self.job_file, record)
-        session.manifest["completed_operations"] = len(record["outcomes"])
-        session.manifest["spent"] = record["spent"]
+        if self.record_progress:
+            session.manifest["completed_operations"] = len(record["outcomes"])
+            session.manifest["spent"] = record["spent"]
         session.write()
         require(state == "completed", f"{label} ended {state}; existing partial work retained: {journal_path}")
         require(0 <= outcome["actual_cost"] <= bound, f"{label} command cost exceeded bound")

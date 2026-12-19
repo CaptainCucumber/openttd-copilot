@@ -181,6 +181,9 @@ class NativeJob:
         self.construction_started = False
         self._finished = False
         self.execution_id: str | None = None
+        self.observed_buses: dict[int, dict[str, Any]] = {}
+        self.observed_bus_position = None
+        self.mutation_blocked = False
 
     def open(self, arguments: Any) -> dict[str, Any]:
         if arguments not in ({}, None) and not (
@@ -226,6 +229,8 @@ class NativeJob:
                     return self._snapshot_locked()
                 if self.status not in ("rejected", "operating"):
                     raise ToolError("A different build payload conflicts with this native job.")
+            if self.status == "failed" or self.mutation_blocked:
+                raise ToolError("A failed or uncertain mutation requires reconciliation before further changes.")
             if self.status not in ("waiting_for_build", "rejected", "operating"):
                 raise ToolError("The native map is not waiting for a build request.")
             if self.worker is not None and self.worker.is_alive():
@@ -289,10 +294,55 @@ class NativeJob:
                     frames = observations["observation_frame_span"] + roads["observation_frame_span"]
                     observations.update(roads)
                     observations["observation_frame_span"] = [min(frames), max(frames)]
+                    self.observed_buses = {
+                        bus["vehicle_id"]: {"vehicle": native_bus._vehicle_snapshot(bus),
+                                            "orders": native_bus._order_fingerprint(bus.get("orders", []))}
+                        for bus in roads["buses"]}
+                    self.observed_bus_position = native_bus.normalize_position(
+                        {"world": roads["world_id"], **roads["position"]})
             except Exception as exc:
                 raise ToolError(f"Live game inspection failed: {self._redact(str(exc))}") from exc
             return {"job_id": self.job_id, "job_status": self.status, "read_only": True,
                     "observations": observations}
+
+    def set_bus_running(self, arguments: Any) -> dict[str, Any]:
+        if not isinstance(arguments, dict) or set(arguments) != {"job_id", "vehicle_id", "running"}:
+            raise ToolError("Supply exactly job_id, vehicle_id and running.")
+        vehicle_id = _integer(arguments["vehicle_id"], "vehicle_id")
+        if type(arguments["running"]) is not bool:
+            raise ToolError("running must be a boolean.")
+        with self.lock:
+            session = self._idle_session()
+            if arguments["job_id"] != self.job_id:
+                raise ToolError("Unknown native job ID.")
+            if self.status == "failed" or self.mutation_blocked:
+                raise ToolError("A failed or uncertain mutation requires reconciliation before further changes.")
+            if vehicle_id not in self.observed_buses:
+                raise ToolError("Inspect the game and select an observed owned passenger bus first.")
+            previous_status = self.status
+            mutation_started = False
+
+            def mark_mutation():
+                nonlocal mutation_started
+                mutation_started = True
+                self.mutation_blocked = True
+                self.status = "failed"
+
+            try:
+                result = native_bus.set_running(session, vehicle_id, arguments["running"],
+                                                self.discovery["world_id"], self.observed_bus_position,
+                                                self.observed_buses[vehicle_id], mark_mutation)
+            except Exception as exc:
+                if mutation_started:
+                    self._fail_locked(RuntimeError(
+                        f"Bus state change may be partial or uncertain; reconcile before further changes: {exc}"))
+                raise ToolError(self._redact(str(exc)) if not mutation_started else self.failure) from exc
+            self.status = previous_status
+            self.mutation_blocked = False
+            if result["changed"]:
+                self.observed_buses.clear()
+                self.observed_bus_position = None
+            return {"job_id": self.job_id, **result}
 
     def preview(self, arguments: Any) -> dict[str, Any]:
         with self.lock:
@@ -380,6 +430,8 @@ class NativeJob:
             self.result = self.failure = None
             self.construction_started = False
             self.execution_id = None
+            self.observed_buses.clear()
+            self.observed_bus_position = None
             return response
 
     def cleanup(self) -> None:
@@ -440,6 +492,8 @@ class NativeJob:
 
     def _fail_locked(self, exc: Exception) -> None:
         self.status = "failed"
+        if self.construction_started:
+            self.mutation_blocked = True
         self.failure = self._redact(str(exc))
         if self.session is not None:
             self.session.manifest["failure"] = self.failure
@@ -507,6 +561,8 @@ class NativeMcpServer(McpServer):
             return self.job.preview_bus(arguments)
         if name == "add_native_bus_stops":
             return self.job.build(arguments, bus_stops=True)
+        if name == "set_native_bus_running":
+            return self.job.set_bus_running(arguments)
         if name == "plan_native_bus_stops":
             return self.job.preview_bus(arguments, bus_stops=True)
         if name == "get_native_status":
@@ -580,6 +636,14 @@ class NativeMcpServer(McpServer):
             "required": ["job_id", "source_town_id", "destination_town_id",
                          "construction_cap", "operating_reserve"], "additionalProperties": False}
         tools += [
+            {"name": "set_native_bus_running",
+             "description": "Explicitly start or stop one previously inspected owned passenger bus. "
+                            "Independent readback verifies state, not passenger service. "
+                            "Uncertain results block further mutations; no automatic retry.",
+             "inputSchema": {"type": "object", "properties": {
+                 "job_id": {"type": "string"}, "vehicle_id": {"type": "integer", "minimum": 0},
+                 "running": {"type": "boolean"}},
+                 "required": ["job_id", "vehicle_id", "running"], "additionalProperties": False}},
             {"name": "plan_native_bus", "description": "Read-only costed passenger bus service between observed towns. "
              "One line through source, optional ordered via_town_ids, and destination (2-8 distinct towns). "
              "New drive-through stops, connected depot, one available bus and ordinary orders. "

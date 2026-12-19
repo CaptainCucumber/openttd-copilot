@@ -62,6 +62,13 @@ this conversation. Advice, inspection and questions never authorize building,
 borrowing, selling, replacing vehicles, clearing land or other optimization
 actions. Do not silently substitute another business, cargo or transport mode.
 
+To start or stop one bus, inspect first and resolve the intended owned passenger
+bus from the observed vehicles; ask if the selection is ambiguous. Call
+`set_native_bus_running` only after the player explicitly requests the state
+change. Starting requires a non-crashed bus with 2-8 orders. Report the verified
+running or stopped state without claiming passenger delivery. An uncertain
+result blocks further mutations and must not be retried automatically.
+
 Supported railway construction is a new flat-clear standard-temperate coal railway,
 at most 50 rail tiles, one human company 0, two two-tile stations,
 an inline depot, one locomotive and one coal wagon. No signals, bridges,

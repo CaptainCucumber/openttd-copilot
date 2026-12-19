@@ -1,6 +1,6 @@
 # Current status
 
-Updated: 2026-10-25, America/Vancouver.
+Updated: 2026-12-19, America/Vancouver.
 
 ## Repository
 
@@ -9,6 +9,13 @@ Updated: 2026-10-25, America/Vancouver.
 - Git author and committer must use the repository-local GitHub no-reply identity in `AGENTS.md`. The user's work email is prohibited for this project.
 
 ## Outcome so far
+
+**Bus start/stop through chat is implemented for issue #1.** On a copied
+normal-map world, the MCP tool stopped and restarted the same owned bus,
+independently read back each state and preserved its orders and bus assets.
+The 295-test Python suite passed. See [runtime evidence](evidence/2026-12-19-bus-running-control.json).
+The actual Copilot host permission flow and cross-process uncertainty recovery
+remain unverified; this is not M2f acceptance.
 
 **M2f F1 is verified: the bridge dispatcher is transport-neutral.** Engine
 `03ac6d9aee` moves kinds 0-18 into a game-thread byte-in/byte-out dispatcher;

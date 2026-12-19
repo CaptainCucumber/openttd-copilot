@@ -11,6 +11,7 @@ from native_bus_transport import BusBridge
 from native_mutation_journal import normalize_position
 from native_play_session import NativeSession
 from native_railway import _identity
+from native_mcp_server import NativeJob, NativeMcpServer
 from run_environment_probe import require
 
 
@@ -28,6 +29,42 @@ def immutable(value):
               "operation_sequence", "created_asset_id", "engine_id",
               "vehicle_id", "target_id", "order_index", "policy", "completed_frame")
     return {key: value[key] for key in fields if key in value}
+
+
+def check_bus_running_control(session, vehicle_id, world_id):
+    job = NativeJob(session.binary, session.client_binary, 120, session.seed, False, map_style="normal")
+    job.session, job.job_id = session, "bus-control-probe"
+    job.discovery, job.status = {"world_id": world_id}, "waiting_for_build"
+    server = NativeMcpServer(job)
+
+    def call(request_id, name, arguments):
+        response = server.handle({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                                  "params": {"name": name, "arguments": arguments}})
+        require(not response["result"].get("isError"), f"bus control tool failed: {response}")
+        return json.loads(response["result"]["content"][0]["text"])
+
+    before = call(1, "inspect_native_game", {})["observations"]
+    bus = next(bus for bus in before["buses"] if bus["vehicle_id"] == vehicle_id)
+    require(not bus["stopped"], "bus control fixture must start running")
+    stopped = call(2, "set_native_bus_running", {
+        "job_id": job.job_id, "vehicle_id": vehicle_id, "running": False})
+    require(stopped["changed"] and not stopped["running"], "bus stop was not verified")
+    after_stop = call(3, "inspect_native_game", {})["observations"]
+    started = call(4, "set_native_bus_running", {
+        "job_id": job.job_id, "vehicle_id": vehicle_id, "running": True})
+    require(started["changed"] and started["running"], "bus restart was not verified")
+    after = call(5, "inspect_native_game", {})["observations"]
+    require(stable_assets(before) == stable_assets(after_stop) == stable_assets(after),
+            "bus control changed company bus assets")
+    before_orders = {v["vehicle_id"]: v["orders"] for v in before["buses"]}
+    require(before_orders == {v["vehicle_id"]: v["orders"] for v in after_stop["buses"]}
+            == {v["vehicle_id"]: v["orders"] for v in after["buses"]},
+            "bus control changed orders")
+    require(next(v for v in after_stop["buses"] if v["vehicle_id"] == vehicle_id)["stopped"]
+            and not next(v for v in after["buses"] if v["vehicle_id"] == vehicle_id)["stopped"],
+            "independent bus readback does not match control responses")
+    session.check("bus_running_control", {"before": bus, "stop": stopped, "start": started,
+                                          "after_stop": after_stop, "after": after})
 
 
 def check_guards(session, plan):
@@ -149,10 +186,13 @@ def main():
         session.check("passenger_deliveries_both_towns", result["service_summary"])
         require(native_bus.execute_bus(session, plan, "bus-probe") == result, "duplicate bus job lookup differs")
         session.check("duplicate_bus_no_mutation")
+        session.start_world("bus-control-copy", save=result["completed_save"])
+        check_bus_running_control(session, result["vehicle"], result["world_id"])
+        control_save = session.save("bus-control-verified")
         records = json.loads(Path(result["job_file"]).read_text())["outcomes"]
         before = native_bus.inspect(session)
         before_identity = _identity(session)
-        session.start_world("bus-reload", save=result["completed_save"])
+        session.start_world("bus-reload", save=control_save)
         require(stable_assets(before) == stable_assets(native_bus.inspect(session)), "reload changed bus assets")
         bridge = BusBridge(session.admin)
         for entry in records:

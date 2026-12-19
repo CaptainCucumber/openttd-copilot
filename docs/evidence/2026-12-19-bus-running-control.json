@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "date": "2026-12-19",
+  "issue": "https://github.com/CaptainCucumber/openttd-copilot/issues/1",
+  "scope": "Copied-world MCP tool stop and start of one owned passenger bus; no actual conversational host or cross-process uncertainty recovery acceptance",
+  "engine": {
+    "version": "OpenTTD 15.3",
+    "head": "1cadb0ad329812e4b3551dc1684dc0cb6b89d9d3",
+    "revision": "20261025-m2e-town-buses-g1cadb0ad32",
+    "clean": true,
+    "server_sha256": "96a296728bd7aced8da43de59b48034b1560f1fa7307d7a0205c8bc9735f1dc1",
+    "client_sha256": "9fba00f2a38a47ec34286947893aca8bca1c46849dfb47614430930825d1a04c"
+  },
+  "scenario": {
+    "seed": 20261024,
+    "map": "256x256 normal temperate world, standard content",
+    "base_graphics": "OpenGFX2 Classic 20260709-main-g7a17fb3704",
+    "base_graphics_tar_sha256": "137a7bce9ef17821a33a5cedc70599aee4b42bd32a72ea9bb3f4351d216e000e",
+    "config_sha256": "78b0ce0f727ec47dd07b7644b1caf696a31d7e072efcba5e0010e0107f28b3e7",
+    "source": "Dudinghall",
+    "destination": "Hudinghattan Ridge",
+    "vehicle_id": 6,
+    "orders": [0, 1],
+    "source_save_sha256": "6cb70652552217c770c7d158ababcd1578d681fff9a8c5b58e0fe1801f0f89e0",
+    "source_saves_unchanged": true,
+    "verified_save_sha256": "05be1c632d7a9940ba82859587d508ddb9d76904ebcc04a33a3ee8e6ac2bfba1"
+  },
+  "source_sha256": {
+    "tools/game_chat.py": "016a82efdbc03b68fabdc3114a35f7498faf07786845daf2a7be84c3551b6135",
+    "tools/native_bus.py": "7969eae649494494ce9744356bb34726bb96b07b3dc3596d6881ed619a4a8832",
+    "tools/native_mcp_server.py": "33f1a44d91d6fc6b4078520716cd0599d73578526a7cc28b48829e797c11ccaf",
+    "tools/native_railway.py": "c31339c7ac8c7351a9121854e148494b58fe9f392c3a085dc110cf7f487e391f",
+    "tools/run_native_bus_probe.py": "4f957e6cbac3fc1fa8caa02c6e1da479769f693a19f895c43059c0c339b2b7ff"
+  },
+  "run": {
+    "artifact": "artifacts/native-railway/20261219T201908Z-463ad74f",
+    "manifest_sha256": "01014842a6a75c2edbe62f07416601028c44ea15b1f9ea160f01fbdeab3ea140",
+    "elapsed_seconds": 239.999,
+    "command": "python3 -B tools/run_native_bus_probe.py --seed 20261024 --deadline 900",
+    "home": "isolated session directory containing the verified OpenGFX2 archive",
+    "passed": ["passenger service before control", "MCP stop and start on copied save", "independent stopped/running readback", "bus assets and orders unchanged", "original source saves unchanged", "retained original service outcomes after fresh-process reload and replay", "older-save refusal", "bus shape and cap guards"],
+    "not_tested": ["actual Copilot host permission flow", "cross-process uncertainty recovery", "passenger delivery after restart", "M2f local endpoint"]
+  },
+  "raw_outcomes": [
+    {
+      "actual_cost": 0, "company_id": 0, "completed_frame": 99,
+      "created_asset_id": 4294967295, "engine_id": 65535, "error": 0, "frame": 101,
+      "head": {"hi": 10273844943952364327, "lo": 11423259154137732298},
+      "head_hi": 10273844943952364327, "head_lo": 11423259154137732298,
+      "kind": 12, "max_cost": 0,
+      "operation": {"hi": 10273844943952364327, "lo": 11423259154137732298},
+      "operation_hi": 10273844943952364327, "operation_lo": 11423259154137732298,
+      "operation_sequence": 28, "order_index": 0, "orientation": 0,
+      "payload_hash": {"hi": 1368584345517922820, "lo": 10371356325785067332},
+      "payload_hash_hi": 1368584345517922820, "payload_hash_lo": 10371356325785067332,
+      "policy": 0, "road_bits": 0, "sequence": 28, "state": 2, "state_name": "completed",
+      "target_id": 4294967295, "tile": 27322, "vehicle_id": 6,
+      "world_id": "B450574C4FC7FDECCE6564AA91EF236E"
+    },
+    {
+      "actual_cost": 0, "company_id": 0, "completed_frame": 217,
+      "created_asset_id": 4294967295, "engine_id": 65535, "error": 0, "frame": 219,
+      "head": {"hi": 17464091301708908743, "lo": 9942750863702198333},
+      "head_hi": 17464091301708908743, "head_lo": 9942750863702198333,
+      "kind": 12, "max_cost": 0,
+      "operation": {"hi": 17464091301708908743, "lo": 9942750863702198333},
+      "operation_hi": 17464091301708908743, "operation_lo": 9942750863702198333,
+      "operation_sequence": 29, "order_index": 0, "orientation": 0,
+      "payload_hash": {"hi": 2706810376188629882, "lo": 3423487030615924391},
+      "payload_hash_hi": 2706810376188629882, "payload_hash_lo": 3423487030615924391,
+      "policy": 1, "road_bits": 0, "sequence": 29, "state": 2, "state_name": "completed",
+      "target_id": 4294967295, "tile": 27322, "vehicle_id": 6,
+      "world_id": "B450574C4FC7FDECCE6564AA91EF236E"
+    }
+  ]
+}

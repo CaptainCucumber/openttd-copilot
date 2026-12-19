@@ -2,6 +2,29 @@
 
 Append meaningful actions and outcomes by session. Include failed experiments when they affect the next step. Do not describe planned behavior as delivered functionality.
 
+## 2026-12-19 - Explicit bus running-state control
+
+- Issue [#1](https://github.com/CaptainCucumber/openttd-copilot/issues/1) was
+  created before implementation. Added a permission-gated chat tool for one
+  freshly inspected owned passenger bus, with desired-state no-op, journaled
+  mutation, readback and same-process uncertain-work blocking. Starting
+  requires 2-8 orders; this does not prove passenger transport.
+- The first full Python run had 293 passes and two errors because the local
+  OpenGFX2 Classic archive was missing. Downloaded the official
+  `20260709-main-g7a17fb3704` archive into an isolated session home, verified
+  its published SHA-256, and reran: all 295 tests passed.
+- Built clean engine `1cadb0ad32` and ran the isolated seed-20261024 bus
+  probe. On a copied service save the MCP tool stopped and restarted bus 6,
+  independently verified both states, and preserved bus assets and orders.
+  The source save was unchanged and original service outcomes survived
+  reload/replay. Raw outcomes and hashes are in
+  [evidence](evidence/2026-12-19-bus-running-control.json); the complete
+  manifest and saves are under
+  `artifacts/native-railway/20261219T201908Z-463ad74f/`.
+- Actual Copilot host permission flow remains untested. The existing recovery
+  design does not establish uncertain-operation blocking across a server
+  process restart. The mutation/save crash gap remains unresolved.
+
 ## 2026-10-20 — Project inception and research
 
 ### Request
