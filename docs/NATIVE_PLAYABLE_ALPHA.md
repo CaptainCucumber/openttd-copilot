@@ -44,8 +44,9 @@ What optimization ideas would you suggest, and what can't you measure yet?
 ```
 
 Only live inspection, read-only planning and cached status are automatically
-allowed. Construction and bus start/stop require your explicit request and the host's tool
-permission; opening/closing also retain host permission prompts. Do not enable
+allowed. Request construction and bus start/stop explicitly; the launcher does
+not auto-allow those tools. Actual host permission prompts depend on host settings
+and have not been verified for bus start/stop. Do not enable
 blanket approval just to get advice. The game-only custom agent has no coding
 or shell tools. It is not an autonomous company manager.
 
@@ -62,9 +63,17 @@ bus. Starting supports non-crashed buses with 2-8 orders. Already-desired
 states are read-only; state changes use the shared retained-operation history
 and independently read back the result. A running bus is not proof of
 passenger delivery. Failed or uncertain changes block further mutations in
-the current server process, including after closing and reopening a map.
-Recovery across server restarts and the mutation/save crash gap remain open;
-do not retry an uncertain change after restarting.
+the current server process, including after closing and reopening a map. An
+uncertain engine response also leaves a per-world marker that blocks construction
+and bus control after a sequential restart in the same worktree. Opening that
+world reports `bus_control_reconciliation_required`. Keep the marker and
+artifacts; there is no automated reconciliation or supported marker-clearing
+procedure. Do not retry an uncertain change.
+
+The marker is removed after the server verifies success, before the final
+response reaches the chat host. A lost final response is therefore not covered.
+Simultaneous servers, other worktrees, save lineage and the mutation/save crash
+gap are also not covered.
 
 **The current bridge does not expose train profit, actual speed, production
 rates, station waiting cargo, reliability or detailed company income.** OpenTTD

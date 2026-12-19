@@ -4,6 +4,7 @@ import json
 import copy
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -743,7 +744,9 @@ class NativeBusRunningTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.session = Session(Path(self.tmp.name))
+        artifacts = Path(self.tmp.name) / "run"
+        artifacts.mkdir()
+        self.session = Session(artifacts)
         self.identity = identity()
         self.bus = {"vehicle_id": 7, "owner": 0, "engine_id": 12, "tile": 9,
                     "cargo_type": 0, "cargo_capacity": 20, "stopped": False,
@@ -848,6 +851,43 @@ class NativeBusRunningTests(unittest.TestCase):
         self.changed.assert_called_once()
         journal = next((self.session.artifacts / "journals").rglob("*.json"))
         self.assertEqual(json.loads(journal.read_text())["operation"]["state"], "pending")
+        command = [
+            sys.executable, "-B", "-c",
+            """import sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, 'tools')
+import native_bus
+from native_mcp_server import NativeJob, ToolError
+session = SimpleNamespace(artifacts=Path(sys.argv[1]))
+job = NativeJob('server', 'client', 10, 6, False)
+job.session = session
+job.discovery = {'world_id': 'world-1'}
+job.job_id = 'new-process'
+job.status = 'waiting_for_build'
+job.observed_buses = {7: {}}
+args = {'job_id': job.job_id, 'vehicle_id': 7, 'running': True}
+for action in (lambda: job.set_bus_running(args), lambda: job.build({}, bus=True)):
+    try:
+        action()
+    except ToolError as exc:
+        print('manual reconciliation' in str(exc))
+print(native_bus.control_blocked(session, 'different-world'))
+""",
+            str(Path(self.tmp.name) / "new-process-run"),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), ["True", "True", "False"])
+
+    def test_completed_action_releases_restart_lock(self):
+        self.bridge.mutate.side_effect = self.mutate
+        self.execute(False)
+        self.assertFalse(native_bus.control_blocked(self.session, "world-1"))
+
+    def test_lock_access_failure_is_not_treated_as_unlocked(self):
+        with patch.object(native_bus.os, "lstat", side_effect=PermissionError("access denied")):
+            with self.assertRaises(PermissionError):
+                native_bus.control_blocked(self.session, "world-1")
 
 
 if __name__ == "__main__":

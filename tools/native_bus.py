@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import heapq
+import hashlib
 import itertools
 import json
+import os
 from pathlib import Path
 import time
 import uuid
@@ -21,6 +23,44 @@ ROAD, STOP, DEPOT, PURCHASE, ORDER, RUNNING = range(7, 13)
 MAX_WINDOW = 192
 MAX_PATH = 160
 MAX_STOPS = 8
+
+
+def _control_lock(session, world_id):
+    digest = hashlib.sha256(world_id.encode("utf-8")).hexdigest()
+    return session.artifacts.parent / ".bus-control-locks" / digest
+
+
+def _sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def control_blocked(session, world_id):
+    try:
+        os.lstat(_control_lock(session, world_id))
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _acquire_control_lock(session, world_id):
+    lock = _control_lock(session, world_id)
+    lock.parent.mkdir(exist_ok=True)
+    _sync_directory(lock.parent.parent)
+    try:
+        lock.mkdir()
+    except FileExistsError as exc:
+        raise RuntimeError("an earlier bus control requires manual reconciliation") from exc
+    _sync_directory(lock.parent)
+    return lock
+
+
+def _release_control_lock(lock):
+    lock.rmdir()
+    _sync_directory(lock.parent)
 
 
 def paged(bridge, method, world, key, **kwargs):
@@ -113,6 +153,7 @@ def set_running(session, vehicle_id, running, world_id, expected_position, expec
     _persist(job_file, record)
     executor = JournaledExecutor(session, plan, action_id, record, job_file, identity,
                                  bridge.operation, enforce_budget=False, record_progress=False)
+    lock = _acquire_control_lock(session, world_id)
     before_mutation()
     executor.mutate(bridge.mutate, {"kind": RUNNING, "tile": live["tile"],
                                    "vehicle_id": vehicle_id, "target_id": 0xFFFFFFFF,
@@ -126,6 +167,7 @@ def set_running(session, vehicle_id, running, world_id, expected_position, expec
             "world, bus identity or orders changed during verification")
     record["state"] = "completed"
     _persist(job_file, record)
+    _release_control_lock(lock)
     return {"vehicle_id": vehicle_id, "running": running, "changed": True,
             "world_id": world_id, "job_file": str(job_file)}
 

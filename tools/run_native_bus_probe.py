@@ -4,6 +4,8 @@
 import argparse
 import json
 from pathlib import Path
+import time
+from unittest.mock import patch
 
 import native_bus
 from admin_transport import AdminTransportError, CopilotBridgeError
@@ -65,6 +67,63 @@ def check_bus_running_control(session, vehicle_id, world_id):
             "independent bus readback does not match control responses")
     session.check("bus_running_control", {"before": bus, "stop": stopped, "start": started,
                                           "after_stop": after_stop, "after": after})
+
+
+def check_lost_bus_response(session, save, vehicle_id, world_id):
+    session.start_world("bus-lost-response", save=save)
+    previous_failure = session.manifest.get("failure")
+    previous_status = session.manifest.get("status")
+    job = NativeJob(session.binary, session.client_binary, 120, session.seed, False, map_style="normal")
+    job.session, job.job_id = session, "bus-lost-response"
+    job.discovery, job.status = {"world_id": world_id}, "waiting_for_build"
+    job.inspect({})
+    received = []
+    mutate = BusBridge.mutate
+
+    def lose_response(bridge, *args, **kwargs):
+        outcome = mutate(bridge, *args, **kwargs)
+        while outcome["state_name"] == "pending":
+            time.sleep(min(0.05, session.remaining()))
+            outcome = bridge.operation(kwargs["world_id"], kwargs["operation_hi"],
+                                       kwargs["operation_lo"], timeout=session.remaining())
+        received.append(outcome)
+        raise TimeoutError("injected lost bus response")
+
+    with patch.object(BusBridge, "mutate", new=lose_response):
+        try:
+            job.set_bus_running({"job_id": job.job_id, "vehicle_id": vehicle_id, "running": False})
+        except ValueError as exc:
+            require("uncertain" in str(exc), f"unexpected lost-response failure: {exc}")
+        else:
+            raise RuntimeError("lost bus response unexpectedly succeeded")
+    require(len(received) == 1 and received[0]["state_name"] == "completed",
+            "injected loss did not follow a completed engine response")
+    require(native_bus.control_blocked(session, world_id), "lost response did not retain a world lock")
+    session.start_world("bus-lost-response-reload", save=save)
+    fresh = NativeJob(session.binary, session.client_binary, 120, session.seed, False, map_style="normal")
+    fresh.session, fresh.job_id = session, "bus-after-restart"
+    fresh.discovery, fresh.status = {"world_id": world_id}, "waiting_for_build"
+    fresh.inspect({})
+    position = _identity(session)
+    errors = []
+    for action in (
+        lambda: fresh.set_bus_running({"job_id": fresh.job_id, "vehicle_id": vehicle_id, "running": False}),
+        lambda: fresh.build({}, bus=True),
+    ):
+        try:
+            action()
+        except ValueError as exc:
+            errors.append(str(exc))
+            require("manual reconciliation" in str(exc), f"unexpected restart refusal: {exc}")
+        else:
+            raise RuntimeError("unreconciled bus mutation was permitted after reload")
+    require(normalize_position(position) == normalize_position(_identity(session)),
+            "restart refusals changed operation position")
+    session.check("bus_lost_response_restart", {"injected_after": received[0], "refusals": errors,
+                                                "reloaded_position": position,
+                                                "injected_error": job.failure})
+    session.manifest["failure"] = previous_failure
+    session.manifest["status"] = previous_status
 
 
 def check_guards(session, plan):
@@ -213,6 +272,7 @@ def main():
             raise RuntimeError("older save inherited completed bus job")
         session.check("bus_older_save_refuses_false_completion")
         check_guards(session, plan)
+        check_lost_bus_response(session, control_save, result["vehicle"], result["world_id"])
     except Exception as exc:
         failure = exc
         session.manifest["failure_process_state"] = {

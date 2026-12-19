@@ -14,7 +14,8 @@ class FakeSession:
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
-        self.artifacts = Path(tempfile.mkdtemp(prefix="native-mcp-test-"))
+        self.artifacts = Path(tempfile.mkdtemp(prefix="native-mcp-test-")) / "run"
+        self.artifacts.mkdir()
         self.admin = object()
         self.manifest = {}
         self.started_save = None

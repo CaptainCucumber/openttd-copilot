@@ -221,6 +221,8 @@ class NativeJob:
         with self.lock:
             if self.job_id is None or self.discovery is None:
                 raise ToolError("Open a native map before requesting construction.")
+            if native_bus.control_blocked(self.session, self.discovery["world_id"]):
+                raise ToolError("An earlier bus control requires manual reconciliation before mutations.")
             payload = (validate_bus_stops(arguments, self.job_id) if bus_stops else
                        validate_bus(arguments, self.job_id) if bus else
                        validate_build(arguments, self.discovery, self.job_id))
@@ -317,6 +319,8 @@ class NativeJob:
                 raise ToolError("Unknown native job ID.")
             if self.status == "failed" or self.mutation_blocked:
                 raise ToolError("A failed or uncertain mutation requires reconciliation before further changes.")
+            if native_bus.control_blocked(session, self.discovery["world_id"]):
+                raise ToolError("An earlier bus control requires manual reconciliation before mutations.")
             if vehicle_id not in self.observed_buses:
                 raise ToolError("Inspect the game and select an observed owned passenger bus first.")
             previous_status = self.status
@@ -523,6 +527,8 @@ class NativeJob:
         return {
             "job_id": self.job_id, "status": self.status,
             "world_id": self.discovery.get("world_id"),
+            "bus_control_reconciliation_required": native_bus.control_blocked(
+                self.session, self.discovery["world_id"]),
             "industries": self.discovery.get("industries", []),
             "business_pairs": self.discovery.get("business_pairs", []),
             "towns": self.discovery.get("towns", []),

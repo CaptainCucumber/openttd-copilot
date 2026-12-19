@@ -483,3 +483,26 @@ M0's initial planning baseline is complete. Begin M1 with S1–S4 in `STATUS.md`
 - Published project tests, patches 0023/0024, sanitized evidence, and continuity records as `9371a2cfc804d062e550a793ac017ac509da1032` on `origin/main`. Verified the commit's author and committer are both `CaptainCucumber <37813159+CaptainCucumber@users.noreply.github.com>` and that the Copilot co-author trailer is present.
 - Push used the existing authenticated GitHub CLI credential helper per command; no Git identity or credential settings were changed. Exact remote SHA and clean worktrees are verified.
 - F2 is the bounded handoff point. Next implementation is F3: local loopback token endpoint and protocol v4, including the planned decision and migration for 64-bit saved-tick/COPL frame stamps. Local single-player runtime acceptance remains a required later F5 gate.
+
+### 2026-12-19 - Bus control restart guard
+
+- Inspected issue #1 recovery and found the existing journal was durable but
+  not consulted after a server restart. Added a per-world marker before bus
+  mutation, retained on uncertainty, and checked it before construction or bus
+  control. The marker is shared by jobs in this worktree and requires manual
+  reconciliation; there is no supported automatic recovery or clearing flow.
+- All 56 focused bus, MCP, journal and launcher tests passed, including a new
+  Python process refusing changes after a lost response. The launcher includes
+  the bus control tool but does not auto-allow it. Copilot CLI help describes
+  allow rules; no interactive host permission prompt, denial or approval was
+  exercised.
+- On the isolated OpenTTD 15.3 engine, the seed-20261024 probe injected loss
+  after a completed bus stop and reloaded the older copied save. A fresh job in
+  the same Python process refused bus control and construction without changing
+  the reloaded operation position. The first passing run retained the expected
+  injected error in its top-level manifest, so the final run recorded it inside
+  the check instead. The final source hashes, manifest and outcome are in
+  [evidence](evidence/2026-12-19-bus-recovery-guard.json).
+- The marker is removed before the final MCP response is delivered, leaving a
+  lost-final-response gap. Concurrent servers, other worktrees, complete save
+  lineage and the mutation/save crash gap remain unverified. Keep issue #1 open.

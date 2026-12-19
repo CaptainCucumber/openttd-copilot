@@ -1,5 +1,7 @@
 import copy
 import inspect
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -235,3 +237,22 @@ class NativeBusMcpTests(unittest.TestCase):
         with self.assertRaisesRegex(server.ToolError, "active"):
             self.job.set_bus_running({"job_id": self.job.job_id, "vehicle_id": 9, "running": False})
         self.job.worker = None
+
+    def test_persisted_control_lock_blocks_build_and_control_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "first"
+            second = root / "second"
+            first.mkdir()
+            second.mkdir()
+            original = self.job.session.artifacts
+            self.job.session.artifacts = first
+            server.native_bus._acquire_control_lock(self.job.session, "world-1")
+            self.job.session.artifacts = second
+            self.job.observed_buses = {9: {}}
+            self.assertTrue(self.job._open_response_locked()["bus_control_reconciliation_required"])
+            with self.assertRaisesRegex(server.ToolError, "manual reconciliation"):
+                self.job.set_bus_running({"job_id": self.job.job_id, "vehicle_id": 9, "running": False})
+            with self.assertRaisesRegex(server.ToolError, "manual reconciliation"):
+                self.job.build(self.args, bus=True)
+            self.job.session.artifacts = original

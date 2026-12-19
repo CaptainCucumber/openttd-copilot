@@ -14,8 +14,14 @@ Updated: 2026-12-19, America/Vancouver.
 normal-map world, the MCP tool stopped and restarted the same owned bus,
 independently read back each state and preserved its orders and bus assets.
 The 295-test Python suite passed. See [runtime evidence](evidence/2026-12-19-bus-running-control.json).
-The actual Copilot host permission flow and cross-process uncertainty recovery
-remain unverified; this is not M2f acceptance.
+The launcher does not auto-allow the tool; an actual Copilot host permission
+prompt, denial and approval have not been verified. A same-worktree marker now
+blocks a sequential restart after an uncertain engine response, with a
+separate-process test. A copied-world engine probe also confirmed refusal after
+an injected completed-command response loss and older-save reload; see
+[evidence](evidence/2026-12-19-bus-recovery-guard.json). It does not reconcile the action or cover a lost final
+host response, concurrent servers, other worktrees, save lineage, or the
+mutation/save crash gap. Issue #1 and M2f acceptance remain open.
 
 **M2f F1 is verified: the bridge dispatcher is transport-neutral.** Engine
 `03ac6d9aee` moves kinds 0-18 into a game-thread byte-in/byte-out dispatcher;

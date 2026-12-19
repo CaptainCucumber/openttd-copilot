@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "date": "2026-12-19",
+  "issue": "https://github.com/CaptainCucumber/openttd-copilot/issues/1",
+  "scope": "Injected engine-response loss after a completed stop, then reload of the older copied save and refusal by a fresh job in the same Python process.",
+  "engine": {
+    "version": "OpenTTD 15.3",
+    "head": "1cadb0ad329812e4b3551dc1684dc0cb6b89d9d3",
+    "revision": "20261025-m2e-town-buses-g1cadb0ad32",
+    "clean": true,
+    "server_sha256": "96a296728bd7aced8da43de59b48034b1560f1fa7307d7a0205c8bc9735f1dc1",
+    "client_sha256": "9fba00f2a38a47ec34286947893aca8bca1c46849dfb47614430930825d1a04c"
+  },
+  "scenario": {
+    "seed": 20261024,
+    "map": "256x256 normal temperate world, standard content",
+    "base_graphics": "OpenGFX2 Classic 20260709-main-g7a17fb3704",
+    "base_graphics_tar_sha256": "137a7bce9ef17821a33a5cedc70599aee4b42bd32a72ea9bb3f4351d216e000e",
+    "server_config_sha256": "8db5691b88e34b997bea1623df5fd2f2b8246721ec37b6d05e5887d17754eb4c",
+    "vehicle_id": 6,
+    "world_id": "B18E8C14A1710066542786F6D3CC4945",
+    "control_save_sha256": "56b85a33a5bf548321655cdccbcd1c1bd964b9ccb4da22f0ff7b84c652ec5bcd",
+    "source_saves_unchanged": true,
+    "normal_profile_unchanged": true
+  },
+  "source_revision_base": "d7813eb514c39299c5f7f0a8e2164fa0ce9b15a1",
+  "source_revision_note": "The follow-up was uncommitted at runtime; these source hashes identify the tested files.",
+  "source_sha256": {
+    "tools/game_chat.py": "016a82efdbc03b68fabdc3114a35f7498faf07786845daf2a7be84c3551b6135",
+    "tools/native_bus.py": "1c8ba745e8773e1f69bfc7bd4887feb0159d5a4830e4f948f9e723b0eb6473e8",
+    "tools/native_mcp_server.py": "3d4ad1a2bd5cacfe52e95d6af6a88e1165aa0df14046044fb8f0bb602d6e0161",
+    "tools/native_railway.py": "c31339c7ac8c7351a9121854e148494b58fe9f392c3a085dc110cf7f487e391f",
+    "tools/run_native_bus_probe.py": "7dcbe323c641bfd7ba6437501cae8c81f99e1a2889602436b611d5a53655dcd6"
+  },
+  "run": {
+    "artifact": "artifacts/native-railway/20261219T203236Z-761128b0",
+    "manifest_sha256": "a57a5a4c748409d548b7b7eea205bad2a660d7bca42f7e13c2298cbf5d1f40ce",
+    "elapsed_seconds": 243.405,
+    "command": "python3 -B tools/run_native_bus_probe.py --seed 20261024 --deadline 900",
+    "home": "isolated session directory containing the verified OpenGFX2 archive",
+    "injection": "The bridge response was deliberately suppressed after the engine reported completion; this was not a socket disconnect.",
+    "completed_stop": {
+      "state": "completed",
+      "kind": 12,
+      "policy": 0,
+      "vehicle_id": 6,
+      "operation_sequence": 30,
+      "operation": {"hi": 4260935332073524216, "lo": 9514503873771794094},
+      "actual_cost": 0,
+      "error": 0
+    },
+    "reloaded_save_sequence": 29,
+    "refusals": ["bus state change", "bus construction"],
+    "reloaded_position_unchanged_after_refusals": true,
+    "separate_python_process_test": "Focused unit tests checked that the marker blocks bus control and construction in a new Python process.",
+    "not_tested": ["real socket disconnect", "Copilot host permission flow", "lost final MCP response", "automatic reconciliation", "simultaneous servers", "other worktrees", "complete save lineage", "mutation/save crash gap"]
+  }
+}
