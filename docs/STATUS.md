@@ -22,6 +22,8 @@ an injected completed-command response loss and older-save reload; see
 [evidence](evidence/2026-12-19-bus-recovery-guard.json). It does not reconcile the action or cover a lost final
 host response, concurrent servers, other worktrees, save lineage, or the
 mutation/save crash gap. Issue #1 and M2f acceptance remain open.
+Closing the final-response gap requires a decision on whether recovery should
+resume after verified inspection or require an explicit acknowledgment.
 
 **M2f F1 is verified: the bridge dispatcher is transport-neutral.** Engine
 `03ac6d9aee` moves kinds 0-18 into a game-thread byte-in/byte-out dispatcher;

@@ -506,3 +506,23 @@ M0's initial planning baseline is complete. Begin M1 with S1–S4 in `STATUS.md`
 - The marker is removed before the final MCP response is delivered, leaving a
   lost-final-response gap. Concurrent servers, other worktrees, complete save
   lineage and the mutation/save crash gap remain unverified. Keep issue #1 open.
+
+### 2026-12-19 - Final-response recovery review
+
+- Reviewed issue #1 and the current MCP, journal and marker code. The marker is
+  an empty per-world directory; the operation identity lives in a separate
+  per-job journal. The server independently verifies the engine result, then
+  removes the marker before constructing and writing the final MCP response.
+  Flushing stdout does not establish that the host received or presented it.
+- Retaining the marker until another read is insufficient by itself: that read
+  can also lose its response, and an older save can lack the completed operation.
+  Recovery needs durable association with the operation, proof against the
+  loaded world and retained history, and a way to surface the prior outcome.
+  Any unresolved case must remain blocked without retry.
+- The recovery interaction needs a product decision: resume after an
+  independently verified inspection while retaining a durable world-history
+  fence, or require an explicit acknowledgment of the recovered result. The
+  latter adds an interaction and still needs an idempotent acknowledgment
+  protocol. No implementation was changed during this review.
+- The launcher excludes bus control from its read-only `--allow-tool` list.
+  Host prompt, approval and denial behavior remains untested.
