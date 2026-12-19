@@ -526,3 +526,30 @@ M0's initial planning baseline is complete. Begin M1 with S1–S4 in `STATUS.md`
   protocol. No implementation was changed during this review.
 - The launcher excludes bus control from its read-only `--allow-tool` list.
   Host prompt, approval and denial behavior remains untested.
+
+### 2026-12-19 - Verified bus response recovery
+
+- The coordinator selected verified inspection without a separate acknowledgment
+  while the user was unavailable. The durable per-world fence now links to the
+  action journal and remains after success. Inspection checks the exact
+  retained operation, its payload and current world position, plus the live bus
+  identity, state and orders. It returns the latest verified action repeatedly.
+  New mutations require inspection and recheck the evidence; missing or
+  conflicting proof remains blocked. Pre-existing empty markers remain blocked.
+- All 93 focused bus, MCP, journal and launcher tests and the full 304-test
+  Python suite passed. The focused tests include a
+  final MCP writer failure, a separate Python process reopening the fence with
+  a mocked engine, a changed bus, an older world position, and active-worker
+  socket exclusion. The allowlist still excludes bus control.
+- The final seed-20261024 OpenTTD 15.3 probe passed. It injected a final MCP
+  writer failure after a stop, saved a copy, loaded it in a new engine process,
+  retrieved the same verified result twice, and restarted the bus. A separate
+  injected engine-response loss followed by loading an older save remained
+  blocked. The fresh MCP jobs ran in the probe's Python process; neither
+  injection was a real host or network disconnect. See
+  [evidence](evidence/2026-12-19-bus-final-response-recovery.json).
+- Stopped an earlier probe before completion after changing source while it was
+  running; the final run used matching source hashes. Actual Copilot permission
+  prompts, approvals and denials remain untested. Concurrent servers, other
+  worktrees, complete save lineage after unrelated actions, and the
+  mutation/save crash gap remain open.

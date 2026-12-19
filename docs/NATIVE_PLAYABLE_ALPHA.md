@@ -62,18 +62,19 @@ Bus start/stop requires a fresh inspection and an unambiguous owned passenger
 bus. Starting supports non-crashed buses with 2-8 orders. Already-desired
 states are read-only; state changes use the shared retained-operation history
 and independently read back the result. A running bus is not proof of
-passenger delivery. Failed or uncertain changes block further mutations in
-the current server process, including after closing and reopening a map. An
-uncertain engine response also leaves a per-world marker that blocks construction
-and bus control after a sequential restart in the same worktree. Opening that
-world reports `bus_control_reconciliation_required`. Keep the marker and
-artifacts; there is no automated reconciliation or supported marker-clearing
-procedure. Do not retry an uncertain change.
+passenger delivery. Every state-changing bus control retains a per-world fence
+and its operation journal in this worktree. Before further changes, inspect the
+game: the inspection checks the exact retained operation and live bus state and
+returns the latest verified action as `bus_control_recovery`. That result
+remains available after restart, even if its original response was lost.
 
-The marker is removed after the server verifies success, before the final
-response reaches the chat host. A lost final response is therefore not covered.
-Simultaneous servers, other worktrees, save lineage and the mutation/save crash
-gap are also not covered.
+If the operation or bus state cannot be proved, inspection reports an error
+and changes remain blocked. An older save missing the fenced operation is
+refused; keep the marker and artifacts and do not retry an uncertain change.
+Legacy markers without operation metadata also remain blocked. There is no
+supported manual marker-clearing procedure. The fence does not establish
+complete save lineage after unrelated later actions, coordinate simultaneous
+servers or other worktrees, or close the mutation/save crash gap.
 
 **The current bridge does not expose train profit, actual speed, production
 rates, station waiting cargo, reliability or detailed company income.** OpenTTD

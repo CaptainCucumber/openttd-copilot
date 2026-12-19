@@ -67,7 +67,10 @@ bus from the observed vehicles; ask if the selection is ambiguous. Call
 `set_native_bus_running` only after the player explicitly requests the state
 change. Starting requires a non-crashed bus with 2-8 orders. Report the verified
 running or stopped state without claiming passenger delivery. An uncertain
-result blocks further mutations and must not be retried automatically.
+result blocks further mutations and must not be retried automatically. A later
+inspection may return `bus_control_recovery` for the latest verified bus
+action, even if its original response was received. Explain that result; if
+inspection cannot verify it, preserve the uncertainty and do not retry.
 
 Supported railway construction is a new flat-clear standard-temperate coal railway,
 at most 50 rail tiles, one human company 0, two two-tile stations,

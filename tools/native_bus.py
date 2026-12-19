@@ -13,7 +13,7 @@ import uuid
 
 from native_bus_transport import BusBridge
 from admin_transport import AdminProtocolError, AdminTransportError
-from native_mutation_journal import normalize_position
+from native_mutation_journal import Journal, normalize_head, normalize_position
 from native_railway import JournaledExecutor, _identity, _integer, _persist
 from run_environment_probe import require
 
@@ -46,21 +46,88 @@ def control_blocked(session, world_id):
     return True
 
 
-def _acquire_control_lock(session, world_id):
+def _acquire_control_lock(session, world_id, fence=None, *, replace=False):
     lock = _control_lock(session, world_id)
     lock.parent.mkdir(exist_ok=True)
     _sync_directory(lock.parent.parent)
     try:
         lock.mkdir()
     except FileExistsError as exc:
-        raise RuntimeError("an earlier bus control requires manual reconciliation") from exc
-    _sync_directory(lock.parent)
+        if not replace:
+            raise RuntimeError("an earlier bus control requires reconciliation") from exc
+    else:
+        _sync_directory(lock.parent)
+    if fence is not None:
+        _persist(lock / "fence.json", fence)
     return lock
 
 
-def _release_control_lock(lock):
-    lock.rmdir()
-    _sync_directory(lock.parent)
+def inspect_control_fence(session, observation):
+    """Prove the last fenced action against the retained operation and live bus."""
+    world = observation["world_id"]
+    lock = _control_lock(session, world)
+    if not control_blocked(session, world):
+        return None
+    try:
+        fence = json.loads((lock / "fence.json").read_text(encoding="utf-8"))
+        action_id, run = fence["action_id"], fence["run"]
+        if (fence["schema"] != 1 or fence["world_id"] != world or
+                not isinstance(action_id, str) or uuid.UUID(hex=action_id).hex != action_id or
+                not isinstance(run, str) or Path(run).name != run or run in ("", ".", "..") or
+                type(fence["running"]) is not bool):
+            raise ValueError("invalid fence metadata")
+        root = session.artifacts.parent.resolve()
+        journal_path = (root / run / "journals" / action_id / "0000-bus-running.json").resolve()
+        if not journal_path.is_relative_to(root):
+            raise ValueError("journal is outside the artifact directory")
+        journal = Journal.open(journal_path)
+        operation = journal.operation
+        if operation is None or operation["state"] not in ("pending", "completed"):
+            raise ValueError("journal has no reconcilable operation")
+        request = operation["request"]
+        operation_id = normalize_head(request["operation"])
+        if (request["world_id"] != world or request["kind"] != RUNNING or
+                request["company_id"] != 0 or request["vehicle_id"] != fence["vehicle"]["vehicle_id"] or
+                request["policy"] != int(fence["running"]) or request["max_cost"] != 0):
+            raise ValueError("journal does not match the fenced bus action")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RuntimeError(f"Bus control fence is incomplete or invalid; reconciliation required: {exc}") from exc
+
+    identity = observation["identity"]
+    position = normalize_position(identity)
+    if position[0] != world:
+        raise RuntimeError("Bus control fence world differs from the observed world.")
+    try:
+        reply = BusBridge(session.admin).operation(world, *operation_id, timeout=session.remaining())
+    except AdminTransportError as exc:
+        raise RuntimeError(f"Retained bus operation unavailable; reconciliation required: {exc}") from exc
+    if normalize_position(_identity(session)) != position or normalize_position(reply) != position:
+        raise RuntimeError("World position changed while reconciling bus control.")
+    digest = hashlib.blake2b(json.dumps(request, sort_keys=True).encode(), digest_size=16).digest()
+    expected_hash = {"hi": int.from_bytes(digest[:8], "big"),
+                     "lo": int.from_bytes(digest[8:], "big")}
+    expected_sequence = request["expect_sequence"] + 1
+    if (reply.get("state_name") != "completed" or reply.get("error") != 0 or
+            reply.get("actual_cost") != 0 or reply.get("operation") != request["operation"] or
+            reply.get("payload_hash") != expected_hash or
+            reply.get("operation_sequence") != expected_sequence or
+            any(reply.get(key) != request[key] for key in
+                ("kind", "company_id", "vehicle_id", "target_id", "policy", "tile", "max_cost")) or
+            position[1] < expected_sequence or
+            (position[1] == expected_sequence and position[2] != operation_id)):
+        raise RuntimeError("Retained bus operation does not prove the fenced action; reconciliation required.")
+    vehicle = next((v for v in observation["buses"]
+                    if v.get("vehicle_id") == fence["vehicle"]["vehicle_id"]), None)
+    expected_vehicle = {**fence["vehicle"], "stopped": not fence["running"]}
+    if (vehicle is None or _vehicle_snapshot(vehicle) != expected_vehicle or
+            _order_fingerprint(vehicle.get("orders", [])) != fence["orders"]):
+        raise RuntimeError("Live bus identity, state or orders do not match the fenced action.")
+    if operation["state"] == "pending":
+        if journal.reconcile(identity, reply) != "completed":
+            raise RuntimeError("Bus operation journal remains uncertain.")
+    return {"state": "verified", "action_id": action_id, "operation": request["operation"],
+            "vehicle_id": request["vehicle_id"], "running": fence["running"],
+            "world_id": world, "operation_sequence": expected_sequence}
 
 
 def paged(bridge, method, world, key, **kwargs):
@@ -105,7 +172,8 @@ def inspect(session):
             "observation_frame_span": [before["frame"], after["frame"]]}
 
 
-def set_running(session, vehicle_id, running, world_id, expected_position, expected_bus, before_mutation):
+def set_running(session, vehicle_id, running, world_id, expected_position, expected_bus, before_mutation,
+                *, replace_fence=False):
     """Set one observed bus's desired state, retaining uncertain work."""
     def selected(observation):
         require(observation["world_id"] == world_id, "world changed since bus inspection")
@@ -153,7 +221,11 @@ def set_running(session, vehicle_id, running, world_id, expected_position, expec
     _persist(job_file, record)
     executor = JournaledExecutor(session, plan, action_id, record, job_file, identity,
                                  bridge.operation, enforce_budget=False, record_progress=False)
-    lock = _acquire_control_lock(session, world_id)
+    _acquire_control_lock(session, world_id, {
+        "schema": 1, "world_id": world_id, "action_id": action_id,
+        "run": session.artifacts.name, "vehicle": expected_bus["vehicle"],
+        "orders": expected_bus["orders"], "running": running,
+    }, replace=replace_fence)
     before_mutation()
     executor.mutate(bridge.mutate, {"kind": RUNNING, "tile": live["tile"],
                                    "vehicle_id": vehicle_id, "target_id": 0xFFFFFFFF,
@@ -167,7 +239,6 @@ def set_running(session, vehicle_id, running, world_id, expected_position, expec
             "world, bus identity or orders changed during verification")
     record["state"] = "completed"
     _persist(job_file, record)
-    _release_control_lock(lock)
     return {"vehicle_id": vehicle_id, "running": running, "changed": True,
             "world_id": world_id, "job_file": str(job_file)}
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import copy
+import io
 from pathlib import Path
 import shutil
 import subprocess
@@ -766,33 +767,38 @@ class NativeBusRunningTests(unittest.TestCase):
 
     def observe(self, session):
         return {"world_id": "world-1", "identity": copy.deepcopy(self.identity),
-                "buses": [copy.deepcopy(self.bus)]}
+                "position": {"sequence": self.identity["sequence"], "head": self.identity["head"]},
+                "observation_frame_span": [10, 10], "buses": [copy.deepcopy(self.bus)]}
 
-    def execute(self, running):
+    def execute(self, running, *, position=("world-1", 0, None), replace_fence=False):
         return native_bus.set_running(self.session, 7, running, "world-1",
-                                      ("world-1", 0, None),
+                                      position,
                                       {"vehicle": native_bus._vehicle_snapshot(self.bus),
                                        "orders": native_bus._order_fingerprint(self.bus["orders"])},
-                                      self.changed)
+                                      self.changed, replace_fence=replace_fence)
 
     def mutate(self, **wire):
         self.assertTrue(list((self.session.artifacts / "journals").rglob("*.json")))
         head = {"hi": wire["operation_hi"], "lo": wire["operation_lo"]}
-        self.identity = identity(sequence=1, head=head)
+        self.identity = identity(sequence=self.identity["sequence"] + 1, head=head)
         self.bus["stopped"] = not bool(wire["policy"])
-        return {"state_name": "completed", "state": 2, "operation": head, "actual_cost": 0}
+        reply = {**wire, **self.identity, "state_name": "completed", "state": 2,
+                 "operation": head, "operation_sequence": self.identity["sequence"],
+                 "payload_hash": {"hi": wire["payload_hash_hi"], "lo": wire["payload_hash_lo"]},
+                 "actual_cost": 0, "error": 0}
+        self.bridge.operation.side_effect = lambda *args, **kwargs: {**reply, **self.identity}
+        return reply
 
     def test_stop_and_start_are_journaled_and_independently_read(self):
-        for initially_stopped in (False, True):
-            with self.subTest(initially_stopped=initially_stopped):
-                self.identity = identity()
-                self.bus["stopped"] = initially_stopped
-                self.bridge.mutate.side_effect = self.mutate
-                result = self.execute(initially_stopped)
-                self.assertTrue(result["changed"])
-                self.assertEqual(result["running"], initially_stopped)
-                self.assertEqual(self.bus["stopped"], not initially_stopped)
-                self.assertEqual(json.loads(Path(result["job_file"]).read_text())["state"], "completed")
+        self.bridge.mutate.side_effect = self.mutate
+        stopped = self.execute(False)
+        self.assertTrue(stopped["changed"])
+        self.assertTrue(self.bus["stopped"])
+        native_bus.inspect_control_fence(self.session, self.observe(self.session))
+        started = self.execute(True, position=native_bus.normalize_position(self.identity), replace_fence=True)
+        self.assertTrue(started["changed"])
+        self.assertFalse(self.bus["stopped"])
+        self.assertEqual(json.loads(Path(started["job_file"]).read_text())["state"], "completed")
 
     def test_noop_does_not_dispatch_or_consume_history(self):
         result = self.execute(True)
@@ -867,11 +873,13 @@ job.job_id = 'new-process'
 job.status = 'waiting_for_build'
 job.observed_buses = {7: {}}
 args = {'job_id': job.job_id, 'vehicle_id': 7, 'running': True}
-for action in (lambda: job.set_bus_running(args), lambda: job.build({}, bus=True)):
+build = {'job_id': job.job_id, 'source_town_id': 1, 'destination_town_id': 2,
+         'construction_cap': 100, 'operating_reserve': 0}
+for action in (lambda: job.set_bus_running(args), lambda: job.build(build, bus=True)):
     try:
         action()
     except ToolError as exc:
-        print('manual reconciliation' in str(exc))
+        print('reconcil' in str(exc).lower())
 print(native_bus.control_blocked(session, 'different-world'))
 """,
             str(Path(self.tmp.name) / "new-process-run"),
@@ -879,10 +887,152 @@ print(native_bus.control_blocked(session, 'different-world'))
         result = subprocess.run(command, capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.splitlines(), ["True", "True", "False"])
 
-    def test_completed_action_releases_restart_lock(self):
+    def test_completed_action_keeps_restart_fence_and_result_is_repeatable(self):
         self.bridge.mutate.side_effect = self.mutate
         self.execute(False)
-        self.assertFalse(native_bus.control_blocked(self.session, "world-1"))
+        self.assertTrue(native_bus.control_blocked(self.session, "world-1"))
+        first = native_bus.inspect_control_fence(self.session, self.observe(self.session))
+        self.assertEqual(first, native_bus.inspect_control_fence(self.session, self.observe(self.session)))
+        self.assertEqual((first["state"], first["vehicle_id"], first["running"]), ("verified", 7, False))
+        next_dir = Path(self.tmp.name) / "separate-process"
+        next_dir.mkdir()
+        command = [
+            sys.executable, "-B", "-c",
+            """import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, 'tools')
+import native_bus
+observation, reply = json.loads(sys.argv[2]), json.loads(sys.argv[3])
+native_bus._identity = lambda session: observation['identity']
+native_bus.BusBridge = lambda admin: SimpleNamespace(operation=lambda *args, **kwargs: reply)
+session = SimpleNamespace(artifacts=Path(sys.argv[1]), admin=None, remaining=lambda: 1.0)
+print(json.dumps(native_bus.inspect_control_fence(session, observation), sort_keys=True))
+""",
+            str(next_dir), json.dumps(self.observe(self.session)),
+            json.dumps(self.bridge.operation()),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout), first)
+
+    def test_incomplete_or_mismatched_fence_does_not_reconcile(self):
+        self.bridge.mutate.side_effect = self.mutate
+        self.execute(False)
+        reply = self.bridge.operation()
+        self.bridge.operation.side_effect = None
+        self.bridge.operation.return_value = {**reply, "payload_hash": {"hi": 0, "lo": 0}}
+        with self.assertRaisesRegex(RuntimeError, "does not prove"):
+            native_bus.inspect_control_fence(self.session, self.observe(self.session))
+        fence = native_bus._control_lock(self.session, "world-1") / "fence.json"
+        fence.write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "incomplete or invalid"):
+            native_bus.inspect_control_fence(self.session, self.observe(self.session))
+
+    def test_retained_operation_still_proves_later_world_position(self):
+        self.bridge.mutate.side_effect = self.mutate
+        self.execute(False)
+        first = native_bus.inspect_control_fence(self.session, self.observe(self.session))
+        self.identity = identity(sequence=2, head={"hi": 8, "lo": 9})
+        self.assertEqual(native_bus.inspect_control_fence(self.session, self.observe(self.session)), first)
+
+    def test_older_save_and_changed_bus_do_not_reconcile(self):
+        self.bridge.mutate.side_effect = self.mutate
+        self.execute(False)
+        self.identity = identity()
+        with self.assertRaises(RuntimeError):
+            native_bus.inspect_control_fence(self.session, self.observe(self.session))
+        self.identity = identity(sequence=1, head={
+            "hi": self.bridge.mutate.call_args.kwargs["operation_hi"],
+            "lo": self.bridge.mutate.call_args.kwargs["operation_lo"]})
+        self.bus["stopped"] = False
+        with self.assertRaisesRegex(RuntimeError, "Live bus"):
+            native_bus.inspect_control_fence(self.session, self.observe(self.session))
+
+    def test_lost_final_mcp_response_is_recovered_after_restart(self):
+        import mcp_server
+        import native_mcp_server
+        import native_railway
+
+        self.bridge.mutate.side_effect = self.mutate
+
+        def make_job(session, job_id):
+            job = native_mcp_server.NativeJob("server", "client", 10, 6, False, map_style="normal")
+            job.session, job.job_id = session, job_id
+            job.discovery, job.status = {"world_id": "world-1"}, "waiting_for_build"
+            job.observed_buses = {7: {"vehicle": native_bus._vehicle_snapshot(self.bus),
+                                      "orders": native_bus._order_fingerprint(self.bus["orders"])}}
+            job.observed_bus_position = native_bus.normalize_position(self.identity)
+            return job
+
+        first = make_job(self.session, "first")
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "set_native_bus_running",
+            "arguments": {"job_id": "first", "vehicle_id": 7, "running": False}}}
+        output = Mock()
+        output.write.side_effect = BrokenPipeError("response lost")
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(request) + "\n")), \
+             patch.object(sys, "stdout", output), self.assertRaises(BrokenPipeError):
+            mcp_server.serve(native_mcp_server.NativeMcpServer(first))
+        self.assertTrue(self.bus["stopped"])
+        self.assertEqual(self.bridge.mutate.call_count, 1)
+
+        second_dir = Path(self.tmp.name) / "next-run"
+        second_dir.mkdir()
+        second = make_job(Session(second_dir), "second")
+        with self.assertRaisesRegex(native_mcp_server.ToolError, "Inspect"):
+            second.set_bus_running({"job_id": "second", "vehicle_id": 7, "running": True})
+        with self.assertRaisesRegex(native_mcp_server.ToolError, "Inspect"):
+            second.build({"job_id": "second", "source_town_id": 1, "destination_town_id": 2,
+                          "construction_cap": 100, "operating_reserve": 0}, bus=True)
+
+        def rail_observation(session):
+            return {"world_id": "world-1",
+                    "position": {"sequence": self.identity["sequence"], "head": self.identity["head"]},
+                    "observation_frame_span": [10, 10]}
+
+        with patch.object(native_railway, "inspect_game", side_effect=rail_observation):
+            recovered = second.inspect({})["observations"]["bus_control_recovery"]
+            self.assertEqual(recovered, second.inspect({})["observations"]["bus_control_recovery"])
+            self.assertEqual((recovered["state"], recovered["vehicle_id"], recovered["running"]),
+                             ("verified", 7, False))
+            self.bus["stopped"] = False
+            with self.assertRaisesRegex(native_mcp_server.ToolError, "reconciliation"):
+                second.set_bus_running({"job_id": "second", "vehicle_id": 7, "running": True})
+            self.assertEqual(self.bridge.mutate.call_count, 1)
+            self.bus["stopped"] = True
+            second.inspect({})
+            second.set_bus_running({"job_id": "second", "vehicle_id": 7, "running": True})
+            self.assertEqual(self.bridge.mutate.call_count, 2)
+            self.identity = identity()
+            with self.assertRaisesRegex(native_mcp_server.ToolError, "reconcil"):
+                second.inspect({})
+
+    def test_lost_engine_reply_can_be_reconciled_without_retry(self):
+        import native_mcp_server
+        import native_railway
+
+        def lose_after_completion(**wire):
+            self.mutate(**wire)
+            raise TimeoutError("response lost")
+
+        self.bridge.mutate.side_effect = lose_after_completion
+        job = native_mcp_server.NativeJob("server", "client", 10, 6, False, map_style="normal")
+        job.session, job.job_id = self.session, "current"
+        job.discovery, job.status = {"world_id": "world-1"}, "waiting_for_build"
+        job.observed_buses = {7: {"vehicle": native_bus._vehicle_snapshot(self.bus),
+                                  "orders": native_bus._order_fingerprint(self.bus["orders"])}}
+        job.observed_bus_position = native_bus.normalize_position(self.identity)
+        with self.assertRaisesRegex(native_mcp_server.ToolError, "uncertain"):
+            job.set_bus_running({"job_id": "current", "vehicle_id": 7, "running": False})
+        with patch.object(native_railway, "inspect_game", side_effect=lambda session: {
+                "world_id": "world-1", "position": {"sequence": self.identity["sequence"],
+                                                      "head": self.identity["head"]},
+                "observation_frame_span": [10, 10]}):
+            recovered = job.inspect({})["observations"]["bus_control_recovery"]
+        self.assertEqual(recovered["state"], "verified")
+        self.assertEqual(job.status, "waiting_for_build")
+        self.assertFalse(job.mutation_blocked)
+        self.assertEqual(self.bridge.mutate.call_count, 1)
 
     def test_lock_access_failure_is_not_treated_as_unlocked(self):
         with patch.object(native_bus.os, "lstat", side_effect=PermissionError("access denied")):

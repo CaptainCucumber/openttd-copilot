@@ -2,8 +2,10 @@
 """Prove a bounded passenger bus service on an ordinary generated world."""
 
 import argparse
+import io
 import json
 from pathlib import Path
+import sys
 import time
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ from native_mutation_journal import normalize_position
 from native_play_session import NativeSession
 from native_railway import _identity
 from native_mcp_server import NativeJob, NativeMcpServer
+from mcp_server import serve
 from run_environment_probe import require
 
 
@@ -103,18 +106,24 @@ def check_lost_bus_response(session, save, vehicle_id, world_id):
     fresh = NativeJob(session.binary, session.client_binary, 120, session.seed, False, map_style="normal")
     fresh.session, fresh.job_id = session, "bus-after-restart"
     fresh.discovery, fresh.status = {"world_id": world_id}, "waiting_for_build"
-    fresh.inspect({})
+    try:
+        fresh.inspect({})
+    except ValueError as exc:
+        require("reconcil" in str(exc).lower(), f"unexpected older-save refusal: {exc}")
+    else:
+        raise RuntimeError("older save unexpectedly reconciled the lost bus response")
     position = _identity(session)
     errors = []
     for action in (
         lambda: fresh.set_bus_running({"job_id": fresh.job_id, "vehicle_id": vehicle_id, "running": False}),
-        lambda: fresh.build({}, bus=True),
+        lambda: fresh.build({"job_id": fresh.job_id, "source_town_id": 1, "destination_town_id": 2,
+                             "construction_cap": 100, "operating_reserve": 0}, bus=True),
     ):
         try:
             action()
         except ValueError as exc:
             errors.append(str(exc))
-            require("manual reconciliation" in str(exc), f"unexpected restart refusal: {exc}")
+            require("reconcil" in str(exc).lower(), f"unexpected restart refusal: {exc}")
         else:
             raise RuntimeError("unreconciled bus mutation was permitted after reload")
     require(normalize_position(position) == normalize_position(_identity(session)),
@@ -124,6 +133,54 @@ def check_lost_bus_response(session, save, vehicle_id, world_id):
                                                 "injected_error": job.failure})
     session.manifest["failure"] = previous_failure
     session.manifest["status"] = previous_status
+
+
+def check_lost_final_response(session, save, vehicle_id, world_id):
+    session.start_world("bus-lost-final", save=save)
+    job = NativeJob(session.binary, session.client_binary, 120, session.seed, False, map_style="normal")
+    job.session, job.job_id = session, "bus-lost-final"
+    job.discovery, job.status = {"world_id": world_id}, "waiting_for_build"
+    job.inspect({})
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "set_native_bus_running",
+        "arguments": {"job_id": job.job_id, "vehicle_id": vehicle_id, "running": False}}}
+
+    class LostOutput:
+        def write(self, text):
+            raise BrokenPipeError("injected final MCP response loss")
+
+    try:
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(request) + "\n")), \
+             patch.object(sys, "stdout", LostOutput()):
+            serve(NativeMcpServer(job))
+    except BrokenPipeError:
+        pass
+    else:
+        raise RuntimeError("final MCP response unexpectedly reached the client")
+    require(native_bus.control_blocked(session, world_id), "final response loss removed the fence")
+    stopped_save = session.save("bus-lost-final-stopped")
+    session.start_world("bus-lost-final-reload", save=stopped_save)
+    fresh = NativeJob(session.binary, session.client_binary, 120, session.seed, False, map_style="normal")
+    fresh.session, fresh.job_id = session, "bus-final-recovery"
+    fresh.discovery, fresh.status = {"world_id": world_id}, "waiting_for_build"
+    try:
+        fresh.set_bus_running({"job_id": fresh.job_id, "vehicle_id": vehicle_id, "running": True})
+    except ValueError as exc:
+        require("reconcil" in str(exc).lower(), f"unexpected pre-inspection refusal: {exc}")
+    else:
+        raise RuntimeError("bus control succeeded before recovery inspection")
+    recovered = fresh.inspect({})["observations"]["bus_control_recovery"]
+    require(recovered == fresh.inspect({})["observations"]["bus_control_recovery"],
+            "recovered bus outcome changed across inspections")
+    require(recovered["state"] == "verified" and recovered["vehicle_id"] == vehicle_id
+            and recovered["running"] is False, "lost final response was not recovered")
+    fresh.set_bus_running({"job_id": fresh.job_id, "vehicle_id": vehicle_id, "running": True})
+    fresh.inspect({})
+    restarted_save = session.save("bus-lost-final-restarted")
+    session.check("bus_lost_final_response", {"recovered": recovered,
+                                               "stopped_save": str(stopped_save),
+                                               "restarted_save": str(restarted_save)})
+    return restarted_save
 
 
 def check_guards(session, plan):
@@ -272,7 +329,8 @@ def main():
             raise RuntimeError("older save inherited completed bus job")
         session.check("bus_older_save_refuses_false_completion")
         check_guards(session, plan)
-        check_lost_bus_response(session, control_save, result["vehicle"], result["world_id"])
+        recovered_save = check_lost_final_response(session, control_save, result["vehicle"], result["world_id"])
+        check_lost_bus_response(session, recovered_save, result["vehicle"], result["world_id"])
     except Exception as exc:
         failure = exc
         session.manifest["failure_process_state"] = {

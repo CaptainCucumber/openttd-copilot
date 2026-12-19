@@ -184,6 +184,9 @@ class NativeJob:
         self.observed_buses: dict[int, dict[str, Any]] = {}
         self.observed_bus_position = None
         self.mutation_blocked = False
+        self.bus_fence_position = None
+        self.bus_pending_status = None
+        self.bus_pending_world = None
 
     def open(self, arguments: Any) -> dict[str, Any]:
         if arguments not in ({}, None) and not (
@@ -221,8 +224,6 @@ class NativeJob:
         with self.lock:
             if self.job_id is None or self.discovery is None:
                 raise ToolError("Open a native map before requesting construction.")
-            if native_bus.control_blocked(self.session, self.discovery["world_id"]):
-                raise ToolError("An earlier bus control requires manual reconciliation before mutations.")
             payload = (validate_bus_stops(arguments, self.job_id) if bus_stops else
                        validate_bus(arguments, self.job_id) if bus else
                        validate_build(arguments, self.discovery, self.job_id))
@@ -237,7 +238,10 @@ class NativeJob:
                 raise ToolError("The native map is not waiting for a build request.")
             if self.worker is not None and self.worker.is_alive():
                 raise ToolError("The previous planner is still finishing; wait for it before submitting another request.")
+            self.session.deadline = time.monotonic() + self.deadline
+            self._require_verified_bus_fence()
             self.payload = payload
+            self.bus_fence_position = None
             if self.status == "operating":
                 self.session.manifest.setdefault("completed_jobs", []).append(self.result)
                 self.execution_id = uuid.uuid4().hex
@@ -245,7 +249,6 @@ class NativeJob:
                 self.execution_id = self.job_id
             self.result = self.failure = None
             self.construction_started = False
-            self.session.deadline = time.monotonic() + self.deadline
             self.status = "planning"
             self.session.manifest.pop("failure", None)
             self.session.manifest.pop("plan", None)
@@ -281,11 +284,27 @@ class NativeJob:
         self.session.deadline = time.monotonic() + 120
         return self.session
 
+    def _require_verified_bus_fence(self):
+        if not native_bus.control_blocked(self.session, self.discovery["world_id"]):
+            return False
+        if self.bus_fence_position is None:
+            raise ToolError("Inspect and reconcile the earlier bus control before further mutations.")
+        try:
+            observation = native_bus.inspect(self.session)
+            if native_bus.normalize_position(observation["identity"]) != self.bus_fence_position:
+                raise RuntimeError("World position changed since the bus control inspection.")
+            native_bus.inspect_control_fence(self.session, observation)
+        except Exception as exc:
+            self.bus_fence_position = None
+            raise ToolError(f"Bus control reconciliation required: {self._redact(str(exc))}") from exc
+        return True
+
     def inspect(self, arguments: Any) -> dict[str, Any]:
         if arguments not in ({}, None):
             raise ToolError("inspect_native_game takes no arguments.")
         with self.lock:
             session = self._idle_session()
+            self.bus_fence_position = None
             try:
                 observations = native_railway.inspect_game(session)
                 if self.map_style == "normal":
@@ -296,6 +315,22 @@ class NativeJob:
                     frames = observations["observation_frame_span"] + roads["observation_frame_span"]
                     observations.update(roads)
                     observations["observation_frame_span"] = [min(frames), max(frames)]
+                    try:
+                        recovery = native_bus.inspect_control_fence(session, roads)
+                    except Exception as exc:
+                        raise RuntimeError(f"Bus control reconciliation required: {exc}") from exc
+                    if recovery is not None:
+                        observations["bus_control_recovery"] = recovery
+                        self.bus_fence_position = native_bus.normalize_position(roads["identity"])
+                        if self.bus_pending_status is not None and self.bus_pending_world == roads["world_id"]:
+                            self.status = self.bus_pending_status
+                            self.bus_pending_status = None
+                            self.bus_pending_world = None
+                            self.mutation_blocked = False
+                            self.failure = None
+                            session.manifest.pop("failure", None)
+                            session.manifest["status"] = "running"
+                            session.write()
                     self.observed_buses = {
                         bus["vehicle_id"]: {"vehicle": native_bus._vehicle_snapshot(bus),
                                             "orders": native_bus._order_fingerprint(bus.get("orders", []))}
@@ -319,8 +354,7 @@ class NativeJob:
                 raise ToolError("Unknown native job ID.")
             if self.status == "failed" or self.mutation_blocked:
                 raise ToolError("A failed or uncertain mutation requires reconciliation before further changes.")
-            if native_bus.control_blocked(session, self.discovery["world_id"]):
-                raise ToolError("An earlier bus control requires manual reconciliation before mutations.")
+            replace_fence = self._require_verified_bus_fence()
             if vehicle_id not in self.observed_buses:
                 raise ToolError("Inspect the game and select an observed owned passenger bus first.")
             previous_status = self.status
@@ -329,23 +363,29 @@ class NativeJob:
             def mark_mutation():
                 nonlocal mutation_started
                 mutation_started = True
+                self.bus_pending_status = previous_status
+                self.bus_pending_world = self.discovery["world_id"]
                 self.mutation_blocked = True
                 self.status = "failed"
 
             try:
                 result = native_bus.set_running(session, vehicle_id, arguments["running"],
                                                 self.discovery["world_id"], self.observed_bus_position,
-                                                self.observed_buses[vehicle_id], mark_mutation)
+                                                self.observed_buses[vehicle_id], mark_mutation,
+                                                replace_fence=replace_fence)
             except Exception as exc:
                 if mutation_started:
                     self._fail_locked(RuntimeError(
                         f"Bus state change may be partial or uncertain; reconcile before further changes: {exc}"))
                 raise ToolError(self._redact(str(exc)) if not mutation_started else self.failure) from exc
             self.status = previous_status
+            self.bus_pending_status = None
+            self.bus_pending_world = None
             self.mutation_blocked = False
             if result["changed"]:
                 self.observed_buses.clear()
                 self.observed_bus_position = None
+                self.bus_fence_position = None
             return {"job_id": self.job_id, **result}
 
     def preview(self, arguments: Any) -> dict[str, Any]:
@@ -436,6 +476,9 @@ class NativeJob:
             self.execution_id = None
             self.observed_buses.clear()
             self.observed_bus_position = None
+            self.bus_fence_position = None
+            if self.bus_pending_status is not None:
+                self.bus_pending_status = "waiting_for_build"
             return response
 
     def cleanup(self) -> None:

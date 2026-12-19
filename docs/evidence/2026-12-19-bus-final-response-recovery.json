@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "date": "2026-12-19",
+  "issue": "https://github.com/CaptainCucumber/openttd-copilot/issues/1",
+  "scope": "Injected loss of the final MCP response and of an engine response on copied worlds; no actual conversational host or real network disconnect.",
+  "engine": {
+    "version": "OpenTTD 15.3",
+    "head": "1cadb0ad329812e4b3551dc1684dc0cb6b89d9d3",
+    "revision": "20261025-m2e-town-buses-g1cadb0ad32",
+    "clean": true,
+    "server_sha256": "96a296728bd7aced8da43de59b48034b1560f1fa7307d7a0205c8bc9735f1dc1",
+    "client_sha256": "9fba00f2a38a47ec34286947893aca8bca1c46849dfb47614430930825d1a04c"
+  },
+  "scenario": {
+    "seed": 20261024,
+    "map": "256x256 normal temperate world, standard content",
+    "base_graphics": "OpenGFX2 Classic 20260709-main-g7a17fb3704",
+    "base_graphics_tar_sha256": "137a7bce9ef17821a33a5cedc70599aee4b42bd32a72ea9bb3f4351d216e000e",
+    "server_config_sha256": "b2597da227ec26ed0e53cead11475858c45121e30148e3e668a194c6295ae43f",
+    "world_id": "C8B0FEFAB86A553609F44B26834E4542",
+    "vehicle_id": 6,
+    "source_saves_unchanged": true,
+    "normal_profile_unchanged": true,
+    "saved_stopped_world_sha256": "fac1cc19e74884568177a01ee352eeb4a7db6372592469c3e1eeb23adf0a97c9",
+    "saved_restarted_world_sha256": "b96d204b3650fe20c60abdae02980047ad453de0d4ed337672a9389f808efe64"
+  },
+  "source_revision_base": "d2f144f3d887841e185a4e17c1d7d627651c2f24",
+  "source_revision_note": "The follow-up was uncommitted at runtime; these source hashes identify the tested files.",
+  "source_sha256": {
+    ".github/agents/openttd.agent.md": "e2e3e8ae56549fcb0872ce06665a90bf0614fe34b7b1abd2157d706f6e819d2c",
+    "tools/game_chat.py": "016a82efdbc03b68fabdc3114a35f7498faf07786845daf2a7be84c3551b6135",
+    "tools/native_bus.py": "cca45bf1ccebbf72d6ab1e4d2e9dfd68c7aaea7565d1b61c66c104607418d1e1",
+    "tools/native_mcp_server.py": "f8477626fdfae00febccbbb1b30067e480eea337df1bf713728a0ecd4f57bf8d",
+    "tools/native_railway.py": "c31339c7ac8c7351a9121854e148494b58fe9f392c3a085dc110cf7f487e391f",
+    "tools/run_native_bus_probe.py": "dfe0f21de2ded35d4c61cc079b8998de3a1faf88d015613ae0f3d6ce8f26ca4b"
+  },
+  "run": {
+    "artifact": "artifacts/native-railway/20261219T204506Z-32134db1",
+    "manifest_sha256": "a530f6ab2dc3d68a78fef638bc3711ba00152abb8b164fe1e0ea4bcb49a17449",
+    "elapsed_seconds": 257.428,
+    "command": "python3 -B tools/run_native_bus_probe.py --seed 20261024 --deadline 900",
+    "home": "isolated session directory containing the verified OpenGFX2 archive",
+    "final_response_loss": {
+      "injection": "The MCP stdout writer raised BrokenPipeError after the stop completed; this was a simulated writer failure, not an actual host disconnect.",
+      "recovered_action_id": "b57f2e722ef44669b3c3071d11d5f64f",
+      "operation": {"hi": 7178427844041196294, "lo": 10652581060066907517},
+      "operation_sequence": 30,
+      "recovered_running": false,
+      "outcome": "A fresh job in the same Python process refused a mutation until inspection, returned the same verified outcome twice, then restarted the bus. The stopped save was loaded by a new engine process before inspection."
+    },
+    "engine_response_loss": {
+      "injection": "The bridge response was suppressed after the stop completed; this was not a socket disconnect.",
+      "operation_sequence": 32,
+      "older_reloaded_save_sequence": 31,
+      "outcome": "Inspection and subsequent bus control and construction were refused on the older reloaded save."
+    },
+    "separate_python_process_test": "Focused tests reopened the durable fence and recovered the result in a new Python process with a mocked engine.",
+    "not_tested": ["real host disconnect", "actual Copilot host permission flow", "simultaneous servers", "other worktrees", "complete save lineage after unrelated later actions", "mutation/save crash gap"]
+  }
+}

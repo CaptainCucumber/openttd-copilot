@@ -213,7 +213,7 @@ class NativeBusMcpTests(unittest.TestCase):
         self.job.observed_bus_position = ("world-1", 0, None)
         args = {"job_id": self.job.job_id, "vehicle_id": 9, "running": False}
 
-        def uncertain(session, vehicle_id, running, world, position, bus, before_mutation):
+        def uncertain(session, vehicle_id, running, world, position, bus, before_mutation, **kwargs):
             before_mutation()
             raise RuntimeError("reply lost")
 
@@ -251,8 +251,19 @@ class NativeBusMcpTests(unittest.TestCase):
             self.job.session.artifacts = second
             self.job.observed_buses = {9: {}}
             self.assertTrue(self.job._open_response_locked()["bus_control_reconciliation_required"])
-            with self.assertRaisesRegex(server.ToolError, "manual reconciliation"):
+            with self.assertRaisesRegex(server.ToolError, "reconcile"):
                 self.job.set_bus_running({"job_id": self.job.job_id, "vehicle_id": 9, "running": False})
-            with self.assertRaisesRegex(server.ToolError, "manual reconciliation"):
+            with self.assertRaisesRegex(server.ToolError, "reconcile"):
                 self.job.build(self.args, bus=True)
             self.job.session.artifacts = original
+
+    def test_active_worker_does_not_inspect_the_fenced_game_socket(self):
+        server.native_bus._acquire_control_lock(self.job.session, "world-1")
+        self.job.bus_fence_position = ("world-1", 0, None)
+        self.job.worker = Mock()
+        self.job.worker.is_alive.return_value = True
+        with patch.object(server.native_bus, "inspect") as inspect_game:
+            with self.assertRaisesRegex(server.ToolError, "planner"):
+                self.job.build(self.args, bus=True)
+            inspect_game.assert_not_called()
+        self.job.worker = None
